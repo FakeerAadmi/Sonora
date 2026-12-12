@@ -1070,6 +1070,34 @@ private fun HomeFeedScreen(
             item { AlbumCarousel("Most played", ui.frequentAlbums, coverUrl, onOpenAlbum) }
         }
         if (ui.sourceFilter == "YTM" && ui.query.isBlank()) {
+            if (ui.ytmLiked.isNotEmpty()) {
+                item(key = "ytm_liked_shelf") {
+                    Spacer(Modifier.height(10.dp))
+                    YtmSectionHeader(title = "Your Liked Music", actionLabel = "Play", onAction = { onPlayTrack(ui.ytmLiked, 0) })
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        itemsIndexed(ui.ytmLiked.take(25), key = { idx, t -> "yl_${idx}_${t.id}" }) { idx, tr ->
+                            Column(
+                                modifier = Modifier
+                                    .width(136.dp)
+                                    .clickable { onPlayTrack(ui.ytmLiked, idx) }
+                            ) {
+                                AsyncImage(
+                                    model = tr.coverArt,
+                                    contentDescription = tr.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(136.dp).clip(RoundedCornerShape(8.dp)).background(SurfaceDark)
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(tr.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(tr.artist, color = White70, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
             if (ui.isLoadingYtmHome && ui.ytmShelves.isEmpty()) {
                 item {
                     Column(
@@ -4317,10 +4345,22 @@ private fun YtmLoginWebViewDialog(
                 Button(
                     onClick = {
                         val cm = CookieManager.getInstance()
+                        cm.flush()
                         val c1 = cm.getCookie("https://music.youtube.com").orEmpty()
                         val c2 = cm.getCookie("https://www.youtube.com").orEmpty()
-                        val combined = listOf(c1, c2).filter { it.isNotBlank() }.joinToString("; ")
-                        if (combined.contains("SAPISID=")) {
+                        val cookieMap = linkedMapOf<String, String>()
+                        for (raw in listOf(c2, c1)) {
+                            raw.split(';').forEach { part ->
+                                val idx = part.indexOf('=')
+                                if (idx > 0) {
+                                    val k = part.substring(0, idx).trim()
+                                    val v = part.substring(idx + 1).trim()
+                                    if (k.isNotBlank() && v.isNotBlank()) cookieMap[k] = v
+                                }
+                            }
+                        }
+                        val combined = cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                        if (combined.contains("SAPISID=") || combined.contains("__Secure-3PAPISID=")) {
                             onCaptured(combined, "YouTube Music Account")
                         } else {
                             statusText = "Not signed in yet — finish Google login first."

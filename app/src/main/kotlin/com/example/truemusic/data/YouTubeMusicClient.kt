@@ -23,7 +23,16 @@ class YouTubeMusicClient(
     val isConnected: Boolean get() = extractSapisid(cookie).isNotBlank()
 
     fun updateAuth(newCookie: String, name: String = "") {
-        cookie = newCookie.trim()
+        val cookieMap = linkedMapOf<String, String>()
+        newCookie.split(';').forEach { part ->
+            val idx = part.indexOf('=')
+            if (idx > 0) {
+                val k = part.substring(0, idx).trim()
+                val v = part.substring(idx + 1).trim()
+                if (k.isNotBlank() && v.isNotBlank()) cookieMap[k] = v
+            }
+        }
+        cookie = cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
         if (name.isNotBlank()) accountName = name
     }
 
@@ -311,18 +320,14 @@ class YouTubeMusicClient(
     }
 
     private fun parseTwoRowItem(item: JSONObject): Track? {
-        val videoId = item.optJSONObject("navigationEndpoint")
-            ?.optJSONObject("watchEndpoint")
-            ?.optString("videoId")
-            ?.takeIf { it.isNotBlank() }
-            ?: item.optJSONObject("thumbnailOverlay")
-                ?.optJSONObject("musicItemThumbnailOverlayRenderer")
-                ?.optJSONObject("content")
-                ?.optJSONObject("musicPlayButtonRenderer")
-                ?.optJSONObject("playNavigationEndpoint")
-                ?.optJSONObject("watchEndpoint")
-                ?.optString("videoId")
-                ?.takeIf { it.isNotBlank() }
+        val nav = item.optJSONObject("navigationEndpoint")
+        val overlayEp = item.optJSONObject("thumbnailOverlay")
+            ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("musicPlayButtonRenderer")
+            ?.optJSONObject("playNavigationEndpoint")
+        val videoId = nav?.optJSONObject("watchEndpoint")?.optString("videoId")?.takeIf { it.isNotBlank() }
+            ?: overlayEp?.optJSONObject("watchEndpoint")?.optString("videoId")?.takeIf { it.isNotBlank() }
             ?: return null
 
         val title = item.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text")?.trim()
