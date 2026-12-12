@@ -877,15 +877,15 @@ private fun HomeFeedScreen(
     onRetry: () -> Unit,
     onMore: (Track) -> Unit
 ) {
-    val picks = remember(ui.songs, ui.ytmSearchResults, ui.ytmLiked, ui.query, ui.sourceFilter) {
+    val picks = remember(ui.songs, ui.homeQuickPicks, ui.ytmSearchResults, ui.ytmLiked, ui.query, ui.sourceFilter) {
         val localMatches = if (ui.query.isBlank()) ui.songs else ui.songs.filter {
             it.title.contains(ui.query, true) || it.artist.contains(ui.query, true)
         }
         val ytmMatches = if (ui.query.isBlank()) ui.ytmLiked else ui.ytmSearchResults
         when (ui.sourceFilter) {
-            "LOCAL" -> localMatches.take(20)
+            "LOCAL" -> if (ui.query.isBlank()) ui.homeQuickPicks.filterNot { it.id.startsWith("ytm:") }.ifEmpty { localMatches }.take(20) else localMatches.take(20)
             "YTM" -> ytmMatches.take(20)
-            else -> if (ui.query.isBlank()) localMatches.take(16) else (localMatches.take(10) + ytmMatches.take(12))
+            else -> if (ui.query.isBlank()) ui.homeQuickPicks.ifEmpty { localMatches }.take(16) else (localMatches.take(10) + ytmMatches.take(12))
         }
     }
 
@@ -990,7 +990,7 @@ private fun HomeFeedScreen(
             }
         }
 
-        val speedDial = ui.recentAlbums.ifEmpty { ui.albums }.take(9)
+        val speedDial = ui.homeSpeedDial.ifEmpty { ui.recentAlbums.ifEmpty { ui.albums }.take(9) }
         if (ui.recSpeedDial && speedDial.isNotEmpty() && ui.query.isBlank() && ui.sourceFilter != "YTM") {
             item {
                 Spacer(Modifier.height(10.dp))

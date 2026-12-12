@@ -138,6 +138,8 @@ data class TrueMusicUiState(
     val smartMixTracks: List<Track> = emptyList(),
     val noSkipTracks: List<Track> = emptyList(),
     val unheardTracks: List<Track> = emptyList(),
+    val homeQuickPicks: List<Track> = emptyList(),
+    val homeSpeedDial: List<Album> = emptyList(),
     val sponsorBlockEnabled: Boolean = true,
     val rememberTrackPos: Boolean = true,
     val miniplayerDynamic: Boolean = true,
@@ -180,6 +182,7 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
         accountName = prefs.getString("ytm_account", "") ?: ""
     )
     val tasteEngine = UserTasteEngine(prefs)
+    private val launchSeed = System.currentTimeMillis()
     private val imageLoader = ImageLoader(app)
     private val artStagingDir = File(app.filesDir, "art_staging").apply { mkdirs() }
     private val artCacheDir = File(app.cacheDir, "art_cache").apply { mkdirs() }
@@ -455,31 +458,49 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadLibrary() {
         viewModelScope.launch {
-            _ui.update { it.copy(isLoadingLibrary = true, libraryError = null) }
+            if (_ui.value.songs.isEmpty()) {
+                _ui.update { it.copy(isLoadingLibrary = true, libraryError = null) }
+            }
             try {
                 val hiddenIds = loadHiddenTrackIds()
-                val songs = (client.fetchAllSongs() + loadAddedTracks()).distinctBy { it.id }.filterNot { it.id in hiddenIds }
-                _ui.update { it.copy(songs = songs, downloadedIds = scanOfflineIds()) }
-
-                val albumsDef = async { runCatching { client.fetchAlbums("alphabeticalByName", 500) }.getOrDefault(emptyList()) }
+                val songsDef = async {
+                    (client.fetchAllSongs() + loadAddedTracks()).distinctBy { it.id }.filterNot { it.id in hiddenIds }
+                }
                 val recentDef = async { runCatching { client.fetchAlbums("recent", 20) }.getOrDefault(emptyList()) }
                 val freqDef = async { runCatching { client.fetchAlbums("frequent", 20) }.getOrDefault(emptyList()) }
                 val newestDef = async { runCatching { client.fetchAlbums("newest", 20) }.getOrDefault(emptyList()) }
+                val albumsDef = async { runCatching { client.fetchAlbums("alphabeticalByName", 500) }.getOrDefault(emptyList()) }
                 val artistsDef = async { runCatching { client.fetchArtists() }.getOrDefault(emptyList()) }
                 val playlistsDef = async { runCatching { client.fetchPlaylists() }.getOrDefault(emptyList()) }
                 val favsDef = async { runCatching { client.fetchFavorites() }.getOrDefault(emptyList()) }
-                val ytmFavsDef = async { runCatching { if (ytmClient.isConnected) ytmClient.fetchLikedSongs() else emptyList() }.getOrDefault(emptyList()) }
 
+                // Non-blocking YTM liked fetch so slow YTM never stalls Home load
+                if (ytmClient.isConnected) {
+                    launch {
+                        val ytmFavs = runCatching { ytmClient.fetchLikedSongs() }.getOrDefault(emptyList())
+                        if (ytmFavs.isNotEmpty()) {
+                            _ui.update { it.copy(ytmLiked = ytmFavs) }
+                            refreshTasteShelves()
+                        }
+                    }
+                }
+
+                val songs = songsDef.await()
+                val recent = recentDef.await()
+                val freq = freqDef.await()
+                val newest = newestDef.await()
+                val albums = albumsDef.await()
                 _ui.update {
                     it.copy(
-                        albums = albumsDef.await(),
-                        recentAlbums = recentDef.await(),
-                        frequentAlbums = freqDef.await(),
-                        newestAlbums = newestDef.await(),
+                        songs = songs,
+                        downloadedIds = scanOfflineIds(),
+                        albums = albums,
+                        recentAlbums = recent,
+                        frequentAlbums = freq,
+                        newestAlbums = newest,
                         artists = artistsDef.await(),
                         playlists = playlistsDef.await(),
                         favorites = favsDef.await(),
-                        ytmLiked = ytmFavsDef.await(),
                         isLoadingLibrary = false,
                         libraryError = null
                     )
@@ -1096,14 +1117,19 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshTasteShelves() {
         val pool = (_ui.value.songs + _ui.value.ytmLiked).distinctBy { it.id }
-        if (pool.isEmpty()) return
+        val albumPool = (_ui.value.recentAlbums + _ui.value.frequentAlbums + _ui.value.albums).distinctBy { it.id }
+        val picks = if (pool.isNotEmpty()) pool.shuffled(kotlin.random.Random(launchSeed)).take(20) else emptyList()
+        val dial = if (albumPool.isNotEmpty()) albumPool.shuffled(kotlin.random.Random(launchSeed + 1L)).take(9) else emptyList()
+        if (pool.isEmpty() && albumPool.isEmpty()) return
         _ui.update {
             it.copy(
                 onRepeatTracks = tasteEngine.onRepeat(pool, 12),
                 rediscoverTracks = tasteEngine.rediscover(pool, 12),
                 smartMixTracks = tasteEngine.smartMix(pool, 20),
                 noSkipTracks = tasteEngine.noSkipBangers(pool, 15),
-                unheardTracks = tasteEngine.unheardGems(pool, 15)
+                unheardTracks = tasteEngine.unheardGems(pool, 15),
+                homeQuickPicks = picks,
+                homeSpeedDial = dial
             )
         }
     }
@@ -1359,14 +1385,16 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
                     put("newestAlbums", JSONArray().apply { st.newestAlbums.forEach { put(albumToJson(it)) } })
                     put("favorites", JSONArray().apply { st.favorites.take(100).forEach { put(trackToJson(it)) } })
                 }
-                File(getApplication<Application>().cacheDir, "library_cache.json").writeText(root.toString())
+                File(getApplication<Application>().filesDir, "library_cache.json").writeText(root.toString())
             }
         }
     }
 
     private fun loadLibraryCache() {
         runCatching {
-            val file = File(getApplication<Application>().cacheDir, "library_cache.json")
+            val f1 = File(getApplication<Application>().filesDir, "library_cache.json")
+            val f2 = File(getApplication<Application>().cacheDir, "library_cache.json")
+            val file = if (f1.exists()) f1 else f2
             if (!file.exists()) return
             val root = JSONObject(file.readText())
             fun parseTracks(key: String): List<Track> {
