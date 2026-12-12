@@ -163,7 +163,7 @@ fun TrueMusicApp(vm: TrueMusicViewModel) {
             error = ui.loginError,
             onConnect = { u, usr, pwd -> vm.login(u, usr, pwd) }
         )
-        return
+        return@CompositionLocalProvider
     }
 
     Box(
