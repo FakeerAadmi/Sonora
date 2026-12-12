@@ -46,7 +46,16 @@ class NavidromeClient(private var config: ServerConfig) {
         return buildRestUrl("getCoverArt", mapOf("id" to id, "size" to size.toString()))
     }
 
-    fun streamUrl(id: String): String = buildRestUrl("stream", mapOf("id" to id))
+    fun streamUrl(id: String, maxBitRateKbps: Int = 0): String {
+        val params = mutableMapOf("id" to id)
+        if (maxBitRateKbps > 0) params["maxBitRate"] = maxBitRateKbps.toString()
+        return buildRestUrl("stream", params)
+    }
+
+    suspend fun scrobble(trackId: String) {
+        if (trackId.startsWith("ytm:") || trackId.startsWith("missing:")) return
+        runCatching { callSubsonic("scrobble", mapOf("id" to trackId, "submission" to "true")) }
+    }
 
     private suspend fun callSubsonic(endpoint: String, params: Map<String, String> = emptyMap()): JSONObject =
         withContext(Dispatchers.IO) {
@@ -179,11 +188,11 @@ class NavidromeClient(private var config: ServerConfig) {
         callSubsonic(if (currentlyStarred) "unstar" else "star", mapOf("id" to trackId))
     }
 
-    suspend fun downloadTrack(track: Track, destDir: File): File = withContext(Dispatchers.IO) {
+    suspend fun downloadTrack(track: Track, destDir: File, maxBitRateKbps: Int = 0): File = withContext(Dispatchers.IO) {
         if (!destDir.exists()) destDir.mkdirs()
         val out = File(destDir, "${track.id}.m4a")
         val tmp = File(destDir, "${track.id}.tmp")
-        val req = Request.Builder().url(streamUrl(track.id)).build()
+        val req = Request.Builder().url(streamUrl(track.id, maxBitRateKbps)).build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("Download failed: HTTP ${resp.code}")
             resp.body!!.byteStream().use { input ->

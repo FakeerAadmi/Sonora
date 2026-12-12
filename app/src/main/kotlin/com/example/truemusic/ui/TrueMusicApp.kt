@@ -95,6 +95,8 @@ private val White25 = Color.White.copy(alpha = 0.25f)
 private val White70 = Color.White.copy(alpha = 0.70f)
 private val YtRed = Color(0xFFFF0033)
 private val AvatarOrange = Color(0xFFD84315)
+private val LocalTrackSwipeHandler = staticCompositionLocalOf<((Track) -> Unit)?> { null }
+private val LocalAccentColor = staticCompositionLocalOf { YtRed }
 
 private enum class SettingsPage {
     MAIN, PRO, GENERAL, PLAYBACK, DATA_SAVING, DOWNLOADS, NOTIFICATIONS, PRIVACY, RECOMMENDATIONS, ABOUT
@@ -104,6 +106,22 @@ private enum class SettingsPage {
 @Composable
 fun TrueMusicApp(vm: TrueMusicViewModel) {
     val ui by vm.ui.collectAsState()
+    val accentCol = when (ui.accentColorName) {
+        "Monochrome White" -> Color.White
+        "Mint" -> Color(0xFF4ADE80)
+        "Amber" -> Color(0xFFFFB74D)
+        "Violet" -> Color(0xFFB388FF)
+        else -> YtRed
+    }
+    val swipeHandler: ((Track) -> Unit)? = when (ui.swipeAction) {
+        "Play Next" -> { t -> vm.playNext(t) }
+        "Add to Queue" -> { t -> vm.addToQueue(t) }
+        else -> null
+    }
+    CompositionLocalProvider(
+        LocalTrackSwipeHandler provides swipeHandler,
+        LocalAccentColor provides accentCol
+    ) {
     var menuTrack by remember { mutableStateOf<Track?>(null) }
     var playlistTargetTrack by remember { mutableStateOf<Track?>(null) }
     var showEqSheet by remember { mutableStateOf(false) }
@@ -630,6 +648,7 @@ fun TrueMusicApp(vm: TrueMusicViewModel) {
             onPreset = { vm.applyEqPreset(it) },
             onBassChange = { vm.setEqBass(it) }
         )
+    }
     }
 }
 
@@ -1806,9 +1825,42 @@ private fun TrackRow(
     onClick: () -> Unit,
     onMore: () -> Unit
 ) {
+    val swipeHandler = LocalTrackSwipeHandler.current
+    val swipeScope = rememberCoroutineScope()
+    val swipeOffset = remember { Animatable(0f) }
+    val haptics = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (swipeHandler != null) {
+                    Modifier.pointerInput(track.id, swipeHandler) {
+                        detectHorizontalDragGestures(
+                            onHorizontalDrag = { _, dragAmount ->
+                                if (dragAmount > 0 || swipeOffset.value > 0f) {
+                                    swipeScope.launch {
+                                        swipeOffset.snapTo((swipeOffset.value + dragAmount).coerceIn(0f, 180f))
+                                    }
+                                }
+                            },
+                            onDragEnd = {
+                                val dx = swipeOffset.value
+                                swipeScope.launch {
+                                    if (dx > 110f) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        swipeHandler(track)
+                                    }
+                                    swipeOffset.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium))
+                                }
+                            },
+                            onDragCancel = {
+                                swipeScope.launch { swipeOffset.animateTo(0f, spring()) }
+                            }
+                        )
+                    }
+                } else Modifier
+            )
+            .graphicsLayer { translationX = swipeOffset.value }
             .clickable(onClick = onClick)
             .background(if (isActive) White8 else Color.Transparent)
             .padding(horizontal = 16.dp, vertical = 8.dp),

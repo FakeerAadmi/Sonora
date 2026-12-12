@@ -267,6 +267,28 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun isOnUnmeteredWifi(): Boolean {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    private fun parseBitrateKbps(label: String): Int = when {
+        label.startsWith("128") -> 128
+        label.startsWith("192") -> 192
+        label.startsWith("320") -> 320
+        else -> 0
+    }
+
+    private fun activeStreamBitrateKbps(): Int {
+        val key = if (isOnUnmeteredWifi()) "ytm_wifi_quality" else "ytm_cell_quality"
+        return parseBitrateKbps(prefs.getString(key, "Original") ?: "Original")
+    }
+
+    private fun downloadBitrateKbps(): Int =
+        parseBitrateKbps(prefs.getString("ytm_dl_quality", "Original") ?: "Original")
+
     private fun computeOfflineBytes(): Long =
         offlineDir.listFiles()?.sumOf { it.length() } ?: 0L
 
@@ -279,7 +301,7 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
             resolvedUri != null -> Uri.parse(resolvedUri)
             localFile.exists() && localFile.length() > 0 -> Uri.fromFile(localFile)
             t.id.startsWith("ytm:") -> Uri.parse(ytmStreamCache[t.id] ?: "about:blank")
-            else -> Uri.parse(client.streamUrl(t.id))
+            else -> Uri.parse(client.streamUrl(t.id, activeStreamBitrateKbps()))
         }
         val cover = client.coverUrl(t.coverArt ?: t.id, 1200)
         return MediaItem.Builder()
@@ -656,7 +678,16 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
     fun playList(tracks: List<Track>, startIndex: Int, shuffle: Boolean = false, startAtMs: Long = 0L) {
         val ctrl = controller ?: return
         if (tracks.isEmpty()) return
-        val q = if (shuffle) tracks.shuffled() else tracks
+        val filtered = if (prefs.getBoolean("ytm_stream_wifi_only", false) && !isOnUnmeteredWifi()) {
+            val dlIds = _ui.value.downloadedIds
+            val cached = tracks.filter { it.id in dlIds }
+            if (cached.isEmpty()) {
+                showToast("Wi-Fi only streaming enabled (not cached offline)")
+                return
+            }
+            cached
+        } else tracks
+        val q = if (shuffle) filtered.shuffled() else filtered
         val idx = if (shuffle) 0 else startIndex.coerceIn(0, q.lastIndex)
 
         _ui.update { it.copy(queue = q, currentIndex = idx, shuffleEnabled = shuffle, loopAMs = null, loopBMs = null) }
@@ -748,8 +779,10 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun onTrackChanged(track: Track) {
+        val pauseHistory = prefs.getBoolean("ytm_pause_history", false)
+        val scrobble = prefs.getBoolean("ytm_scrobble", true)
         val prev = prevTrackForStats
-        if (prev != null && prev.id != track.id) {
+        if (!pauseHistory && prev != null && prev.id != track.id) {
             val listenedMs = (System.currentTimeMillis() - prevTrackStartMs).coerceAtLeast(0L)
             val durMs = prev.durationSec * 1000L
             if (listenedMs >= 45_000L || (durMs > 0 && listenedMs >= durMs * 0.6f)) {
@@ -760,7 +793,12 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
         }
         prevTrackForStats = track
         prevTrackStartMs = System.currentTimeMillis()
-        tasteEngine.recordPlay(track.id)
+        if (!pauseHistory) {
+            tasteEngine.recordPlay(track.id)
+            if (scrobble) {
+                viewModelScope.launch { client.scrobble(track.id) }
+            }
+        }
         activeSponsorSegments = emptyList()
         lastSkippedSegEndMs = -1L
         if (_ui.value.sponsorBlockEnabled && track.id.startsWith("ytm:")) {
@@ -965,10 +1003,14 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
 
     fun downloadTrack(track: Track) {
         if (_ui.value.downloadedIds.contains(track.id) || _ui.value.downloadingIds.contains(track.id)) return
+        if (prefs.getBoolean("ytm_dl_wifi_only", true) && !isOnUnmeteredWifi()) {
+            showToast("Downloads paused on mobile data")
+            return
+        }
         viewModelScope.launch {
             _ui.update { it.copy(downloadingIds = it.downloadingIds + track.id) }
             try {
-                client.downloadTrack(track, offlineDir)
+                client.downloadTrack(track, offlineDir, downloadBitrateKbps())
                 _ui.update { it.copy(downloadedIds = scanOfflineIds(), downloadingIds = it.downloadingIds - track.id) }
                 showToast("Downloaded: ${track.title}")
             } catch (e: Exception) {
@@ -1271,6 +1313,7 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
     fun setStereoBalance(balance: Float) {
         val b = balance.coerceIn(-1f, 1f)
         prefs.edit().putFloat("ytm_stereo_balance", b).apply()
+        PlaybackService.applyAudioSettings(getApplication())
         _ui.update { it.copy(stereoBalance = b) }
     }
 
@@ -1431,6 +1474,7 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resolveCoverUrl(coverArt: String?, size: Int = 600): String? {
         if (coverArt.isNullOrBlank()) return null
+        val effectiveSize = if (prefs.getBoolean("ytm_no_cover_preload", false) && !isOnUnmeteredWifi()) size.coerceAtMost(180) else size
         val safeKey = coverArt.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val staged = File(artStagingDir, "$safeKey.jpg")
         if (staged.exists() && staged.length() > 0L) return Uri.fromFile(staged).toString()
@@ -1438,7 +1482,7 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
         if (cached.exists() && cached.length() > 0L) return Uri.fromFile(cached).toString()
         _ui.value.coverOverrides[coverArt]?.let { return it }
         if (coverArt.startsWith("http://") || coverArt.startsWith("https://")) return coverArt
-        return client.coverUrl(coverArt, size)
+        return client.coverUrl(coverArt, effectiveSize)
     }
 
     fun rescanAllAlbumArtMusicBrainz() {
