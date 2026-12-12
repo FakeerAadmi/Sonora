@@ -3017,6 +3017,7 @@ private fun M3ExpressiveLoader(modifier: Modifier = Modifier) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun YtmSettingsScreen(
     page: SettingsPage,
