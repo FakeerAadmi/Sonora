@@ -141,6 +141,11 @@ data class TrueMusicUiState(
     val addingTrackIds: Set<String> = emptySet(),
     val fetchMissingArt: Boolean = true,
     val completeAlbumEnabled: Boolean = true,
+    val smartArtCache: Boolean = true,
+    val stagedArtCount: Int = 0,
+    val isRescanningArt: Boolean = false,
+    val artScanProgress: String = "",
+    val duplicateGroups: List<List<Track>> = emptyList(),
     val coverOverrides: Map<String, String> = emptyMap(),
     val settingsRev: Int = 0,
     val toastMsg: String? = null
@@ -170,6 +175,8 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
     )
     val tasteEngine = UserTasteEngine(prefs)
     private val imageLoader = ImageLoader(app)
+    private val artStagingDir = File(app.filesDir, "art_staging").apply { mkdirs() }
+    private val artCacheDir = File(app.cacheDir, "art_cache").apply { mkdirs() }
     private val ytmStreamCache = mutableMapOf<String, String>()
     private var ytmSearchJob: Job? = null
     private var prevTrackForStats: Track? = null
@@ -225,6 +232,8 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
             preloadNext = prefs.getBoolean("ytm_preload_next", true),
             fetchMissingArt = prefs.getBoolean("ytm_fetch_missing_art", true),
             completeAlbumEnabled = prefs.getBoolean("ytm_complete_album", true),
+            smartArtCache = prefs.getBoolean("ytm_smart_art_cache", true),
+            stagedArtCount = artStagingDir.listFiles()?.size ?: 0,
             offlineBytesUsed = computeOfflineBytes()
         )
     )
@@ -419,8 +428,9 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _ui.update { it.copy(isLoadingLibrary = true, libraryError = null) }
             try {
-            val songs = (client.fetchAllSongs() + loadAddedTracks()).distinctBy { it.id }
-            _ui.update { it.copy(songs = songs, downloadedIds = scanOfflineIds()) }
+                val hiddenIds = loadHiddenTrackIds()
+                val songs = (client.fetchAllSongs() + loadAddedTracks()).distinctBy { it.id }.filterNot { it.id in hiddenIds }
+                _ui.update { it.copy(songs = songs, downloadedIds = scanOfflineIds()) }
 
                 val albumsDef = async { runCatching { client.fetchAlbums("alphabeticalByName", 500) }.getOrDefault(emptyList()) }
                 val recentDef = async { runCatching { client.fetchAlbums("recent", 20) }.getOrDefault(emptyList()) }
@@ -447,6 +457,8 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 refreshTasteShelves()
                 saveLibraryCache()
+                flushPendingArtRelay()
+                if (_ui.value.smartArtCache) cacheSmartAlbumArt()
             } catch (e: Exception) {
                 android.util.Log.e("TrueMusic", "loadLibrary failed", e)
                 _ui.update {
@@ -494,6 +506,7 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
                 preloadNext = prefs.getBoolean("ytm_preload_next", true),
                 fetchMissingArt = prefs.getBoolean("ytm_fetch_missing_art", true),
                 completeAlbumEnabled = prefs.getBoolean("ytm_complete_album", true),
+                smartArtCache = prefs.getBoolean("ytm_smart_art_cache", true),
                 settingsRev = it.settingsRev + 1
             )
         }
@@ -1330,9 +1343,185 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resolveCoverUrl(coverArt: String?, size: Int = 600): String? {
         if (coverArt.isNullOrBlank()) return null
+        val safeKey = coverArt.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val staged = File(artStagingDir, "$safeKey.jpg")
+        if (staged.exists() && staged.length() > 0L) return Uri.fromFile(staged).toString()
+        val cached = File(artCacheDir, "$safeKey.jpg")
+        if (cached.exists() && cached.length() > 0L) return Uri.fromFile(cached).toString()
         _ui.value.coverOverrides[coverArt]?.let { return it }
         if (coverArt.startsWith("http://") || coverArt.startsWith("https://")) return coverArt
         return client.coverUrl(coverArt, size)
+    }
+
+    fun rescanAllAlbumArtMusicBrainz() {
+        if (_ui.value.isRescanningArt) return
+        viewModelScope.launch {
+            val albums = _ui.value.albums
+            if (albums.isEmpty()) {
+                showToast("No albums loaded yet")
+                return@launch
+            }
+            _ui.update { it.copy(isRescanningArt = true, artScanProgress = "0/${albums.size}") }
+            var fetched = 0
+            var relayed = 0
+            albums.forEachIndexed { idx, alb ->
+                _ui.update { it.copy(artScanProgress = "${idx + 1}/${albums.size}: ${alb.name}") }
+                val url = client.fetchAlbumArtMusicBrainz(alb.artist, alb.name)
+                if (url != null) {
+                    val safeKey = alb.id.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    val staged = File(artStagingDir, "$safeKey.jpg")
+                    if (client.downloadImageToFile(url, staged)) {
+                        fetched++
+                        saveCoverOverride(alb.id, url)
+                        // Also cache a copy if smartArtCache is on
+                        if (_ui.value.smartArtCache) {
+                            runCatching { staged.copyTo(File(artCacheDir, "$safeKey.jpg"), overwrite = true) }
+                        }
+                        // Relay to Pi; delete staged copy once Pi confirms
+                        if (client.relayArtToPi(alb.id, alb.name, alb.artist, staged)) {
+                            staged.delete()
+                            relayed++
+                        }
+                    }
+                }
+                delay(250) // Polite MusicBrainz rate limit
+            }
+            _ui.update {
+                it.copy(
+                    isRescanningArt = false,
+                    artScanProgress = "",
+                    stagedArtCount = artStagingDir.listFiles()?.size ?: 0
+                )
+            }
+            showToast("Rescanned: $fetched covers ($relayed relayed to Pi)")
+        }
+    }
+
+    private fun flushPendingArtRelay() {
+        val files = artStagingDir.listFiles()?.filter { it.isFile && it.length() > 0 } ?: return
+        if (files.isEmpty()) return
+        viewModelScope.launch {
+            val byId = _ui.value.albums.associateBy { it.id.replace(Regex("[^a-zA-Z0-9._-]"), "_") }
+            for (f in files) {
+                val alb = byId[f.nameWithoutExtension] ?: continue
+                if (client.relayArtToPi(alb.id, alb.name, alb.artist, f)) {
+                    f.delete()
+                }
+            }
+            _ui.update { it.copy(stagedArtCount = artStagingDir.listFiles()?.size ?: 0) }
+        }
+    }
+
+    private fun cacheSmartAlbumArt() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val priorityTargets = buildList {
+                _ui.value.recentAlbums.take(12).forEach { add(it.coverArt ?: it.id) }
+                _ui.value.frequentAlbums.take(12).forEach { add(it.coverArt ?: it.id) }
+                _ui.value.smartMixTracks.take(15).forEach { add(it.coverArt ?: it.albumId ?: it.id) }
+                _ui.value.favorites.take(15).forEach { add(it.coverArt ?: it.albumId ?: it.id) }
+            }.distinct()
+            for (key in priorityTargets) {
+                val safeKey = key.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                val dst = File(artCacheDir, "$safeKey.jpg")
+                if (dst.exists() && dst.length() > 0L) continue
+                val url = _ui.value.coverOverrides[key] ?: client.coverUrl(key, 600) ?: continue
+                client.downloadImageToFile(url, dst)
+            }
+            // Enforce 80 MB LRU cap on smart art cache
+            val files = artCacheDir.listFiles()?.sortedBy { it.lastModified() }?.toMutableList() ?: mutableListOf()
+            var total = files.sumOf { it.length() }
+            val cap = 80L * 1024 * 1024
+            while (total > cap && files.isNotEmpty()) {
+                val old = files.removeAt(0)
+                total -= old.length()
+                old.delete()
+            }
+        }
+    }
+
+    fun analyzeDuplicates() {
+        val groups = _ui.value.songs.groupBy { t ->
+            val cleanTitle = t.title.lowercase()
+                .replace(Regex("\\(.*?\\)|\\[.*?\\]"), "")
+                .replace(Regex("[^a-z0-9]"), "")
+            val cleanArtist = t.artist.lowercase()
+                .substringBefore(",").substringBefore("&")
+                .replace(Regex("[^a-z0-9]"), "")
+            "$cleanTitle|$cleanArtist"
+        }.values.filter { it.size >= 2 }
+            .map { cluster ->
+                // Sort so best copy is first (starred > local Pi > higher duration)
+                cluster.sortedWith(
+                    compareByDescending<Track> { it.starred }
+                        .thenBy { it.id.startsWith("ytm:") }
+                        .thenByDescending { it.durationSec }
+                )
+            }
+        _ui.update { it.copy(duplicateGroups = groups) }
+    }
+
+    fun deleteDuplicateTrack(track: Track) {
+        viewModelScope.launch {
+            File(offlineDir, "${track.id}.m4a").delete()
+            val added = loadAddedTracks().filterNot { it.id == track.id }
+            saveAddedTracksList(added)
+            addHiddenTrackId(track.id)
+            client.relayDeleteTrackToPi(track.id)
+            _ui.update { st ->
+                st.copy(
+                    songs = st.songs.filterNot { it.id == track.id },
+                    downloadedIds = scanOfflineIds(),
+                    offlineBytesUsed = computeOfflineBytes()
+                )
+            }
+            analyzeDuplicates()
+            showToast("Removed duplicate: ${track.title}")
+        }
+    }
+
+    fun autoCleanAllDuplicates() {
+        val toRemove = _ui.value.duplicateGroups.flatMap { it.drop(1) }
+        if (toRemove.isEmpty()) return
+        viewModelScope.launch {
+            toRemove.forEach { t ->
+                File(offlineDir, "${t.id}.m4a").delete()
+                addHiddenTrackId(t.id)
+                client.relayDeleteTrackToPi(t.id)
+            }
+            val removeIds = toRemove.map { it.id }.toSet()
+            saveAddedTracksList(loadAddedTracks().filterNot { it.id in removeIds })
+            _ui.update { st ->
+                st.copy(
+                    songs = st.songs.filterNot { it.id in removeIds },
+                    downloadedIds = scanOfflineIds(),
+                    offlineBytesUsed = computeOfflineBytes()
+                )
+            }
+            analyzeDuplicates()
+            showToast("Cleaned ${toRemove.size} duplicate tracks")
+        }
+    }
+
+    private fun addHiddenTrackId(id: String) {
+        val set = loadHiddenTrackIds() + id
+        runCatching {
+            val arr = JSONArray().apply { set.forEach { put(it) } }
+            File(getApplication<Application>().filesDir, "hidden_tracks.json").writeText(arr.toString())
+        }
+    }
+
+    private fun loadHiddenTrackIds(): Set<String> = runCatching {
+        val f = File(getApplication<Application>().filesDir, "hidden_tracks.json")
+        if (!f.exists()) return emptySet()
+        val arr = JSONArray(f.readText())
+        (0 until arr.length()).map { arr.getString(it) }.toSet()
+    }.getOrDefault(emptySet())
+
+    private fun saveAddedTracksList(list: List<Track>) {
+        runCatching {
+            val arr = JSONArray().apply { list.forEach { put(trackToJson(it)) } }
+            File(getApplication<Application>().filesDir, "added_tracks.json").writeText(arr.toString())
+        }
     }
 
     fun fetchMissingAlbumArtAll() {

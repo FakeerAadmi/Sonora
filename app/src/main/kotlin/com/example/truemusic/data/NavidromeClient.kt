@@ -471,6 +471,80 @@ class NavidromeClient(private var config: ServerConfig) {
         )
     }
 
+    suspend fun fetchAlbumArtMusicBrainz(artist: String, albumOrTitle: String): String? = withContext(Dispatchers.IO) {
+        val cleanAlbum = albumOrTitle.trim()
+        val cleanArtist = artist.substringBefore(",").substringBefore("&").trim()
+        if (cleanAlbum.isBlank()) return@withContext null
+        runCatching {
+            val q = if (cleanArtist.isNotBlank()) "release:\"$cleanAlbum\" AND artist:\"$cleanArtist\"" else "release:\"$cleanAlbum\""
+            val req = Request.Builder()
+                .url("https://musicbrainz.org/ws/2/release/?query=${enc(q)}&fmt=json&limit=3")
+                .header("User-Agent", "SonoraAndroid/1.2.0 (https://github.com/FakeerAadmi/Sonora)")
+                .build()
+            http.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) return@use null
+                val releases = JSONObject(r.body?.string().orEmpty()).optJSONArray("releases") ?: return@use null
+                for (i in 0 until releases.length()) {
+                    val mbid = releases.getJSONObject(i).optString("id")
+                    if (mbid.isBlank()) continue
+                    val caaUrl = "https://coverartarchive.org/release/$mbid/front-1200"
+                    val headReq = Request.Builder().url(caaUrl).head().build()
+                    val ok = runCatching {
+                        http.newCall(headReq).execute().use { hr -> hr.isSuccessful || hr.code in 300..399 }
+                    }.getOrDefault(false)
+                    if (ok) return@use caaUrl
+                }
+                null
+            }
+        }.getOrNull() ?: fetchAlbumArtItunes(artist, albumOrTitle)
+    }
+
+    suspend fun downloadImageToFile(url: String, dest: File): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            dest.parentFile?.mkdirs()
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "SonoraAndroid/1.2.0 (https://github.com/FakeerAadmi/Sonora)")
+                .build()
+            http.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) return@use false
+                val bytes = r.body?.bytes() ?: return@use false
+                if (bytes.size < 1024) return@use false
+                dest.writeBytes(bytes)
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    suspend fun relayArtToPi(albumId: String, albumName: String, artist: String, file: File): Boolean = withContext(Dispatchers.IO) {
+        if (!file.exists() || file.length() == 0L) return@withContext false
+        runCatching {
+            val b64 = android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP)
+            val payload = JSONObject().apply {
+                put("album_id", albumId)
+                put("album", albumName)
+                put("artist", artist)
+                put("image_base64", b64)
+            }
+            val req = Request.Builder()
+                .url("$activeBaseUrl/api/art-relay")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            http.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    suspend fun relayDeleteTrackToPi(trackId: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject().apply { put("track_id", trackId) }
+            val req = Request.Builder()
+                .url("$activeBaseUrl/api/delete-track")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            http.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
     suspend fun fetchAlbumArtItunes(artist: String, albumOrTitle: String): String? = withContext(Dispatchers.IO) {
         val term = "$albumOrTitle ${artist.substringBefore(",")}".trim()
         if (term.isBlank()) return@withContext null

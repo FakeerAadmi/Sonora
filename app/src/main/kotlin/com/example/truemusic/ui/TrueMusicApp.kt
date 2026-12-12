@@ -3027,6 +3027,7 @@ private fun YtmSettingsScreen(
     onOpenEq: () -> Unit
 ) {
     val uriHandler = LocalUriHandler.current
+    var showDuplicatesSheet by remember { mutableStateOf(false) }
     val title = when (page) {
         SettingsPage.MAIN -> "Settings"
         SettingsPage.PRO -> "Sonora Pro"
@@ -3092,6 +3093,7 @@ private fun YtmSettingsScreen(
 
                     ProSectionLabel("Library & Discovery")
                     ProSwitchRow(vm, "fetch_missing_art", "Auto-fetch missing album art", true, Icons.Rounded.ImageSearch)
+                    ProSwitchRow(vm, "smart_art_cache", "Smart on-phone album art cache", true, Icons.Rounded.Cached)
                     ProSwitchRow(vm, "complete_album", "Complete the album discovery", true, Icons.Rounded.LibraryAdd)
 
                     ProSectionLabel("Audio & DSP")
@@ -3182,7 +3184,16 @@ private fun YtmSettingsScreen(
                     YtmPlaceholderSwitch(vm, "dl_wifi_only", "Download over Wi-Fi only", "Pause offline downloads when on mobile data", true)
                     YtmPlaceholderChoice(vm, "dl_quality", "Download audio quality", listOf("Original", "320 kbps", "192 kbps"), "Original")
                     YtmPlaceholderSwitch(vm, "smart_dl", "Smart downloads", "Automatically download Liked songs for offline playback", false)
-                    YtmSubRow("Fetch missing album art", "Search HD artwork on-device for untagged albums & songs") { vm.fetchMissingAlbumArtAll() }
+                    val artSub = when {
+                        ui.isRescanningArt -> "Scanning ${ui.artScanProgress}..."
+                        ui.stagedArtCount > 0 -> "${ui.stagedArtCount} covers staged locally awaiting Pi relay"
+                        else -> "Rescan every album via MusicBrainz & relay to Pi"
+                    }
+                    YtmSubRow("Redo all album art (MusicBrainz)", artSub) { vm.rescanAllAlbumArtMusicBrainz() }
+                    YtmSubRow("Find & fix duplicate tracks", "Analyze library for duplicate songs & clean up") {
+                        vm.analyzeDuplicates()
+                        showDuplicatesSheet = true
+                    }
                     YtmSubRow("Rescan Pi library", "Trigger Navidrome startScan on your Raspberry Pi") { vm.triggerPiRescan() }
                     YtmSubRow("Clear offline cache", "${ui.downloadedIds.size} tracks cached locally") { vm.clearOfflineCache() }
                 }
@@ -3215,6 +3226,78 @@ private fun YtmSettingsScreen(
                     YtmSubRow("Active Server", vm.client.activeBaseUrl) {}
                     YtmSubRow("Device ID", vm.deviceId) {}
                     YtmSubRow("Library", "${ui.songs.size} songs • ${ui.albums.size} albums • ${ui.artists.size} artists") {}
+                }
+            }
+        }
+    }
+
+    if (showDuplicatesSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showDuplicatesSheet = false },
+            containerColor = Color(0xFF141418),
+            contentColor = Color.White
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Duplicate Tracks (${ui.duplicateGroups.size} groups)", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    if (ui.duplicateGroups.isNotEmpty()) {
+                        TextButton(onClick = { vm.autoCleanAllDuplicates() }) {
+                            Text("Clean All", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                if (ui.duplicateGroups.isEmpty()) {
+                    Text("No duplicate tracks found in your library!", color = White70, fontSize = 14.sp, modifier = Modifier.padding(vertical = 20.dp))
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(ui.duplicateGroups) { group ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = SurfaceDark,
+                                border = BorderStroke(1.dp, White12)
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    group.forEachIndexed { idx, tr ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(tr.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(
+                                                    "${tr.artist} • ${tr.album.ifBlank { "Single" }} • ${formatTime(tr.durationSec * 1000L)}",
+                                                    color = White70, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (idx == 0) {
+                                                Surface(shape = CircleShape, color = Color(0xFF4ADE80).copy(alpha = 0.2f)) {
+                                                    Text("Keep", color = Color(0xFF4ADE80), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                                                }
+                                            } else {
+                                                TextButton(onClick = { vm.deleteDuplicateTrack(tr) }) {
+                                                    Text("Delete", color = Color(0xFFFF6B6B), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
