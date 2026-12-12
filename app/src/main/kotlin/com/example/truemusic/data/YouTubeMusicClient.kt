@@ -59,18 +59,32 @@ class YouTubeMusicClient(
 
     private suspend fun postInnerTube(endpoint: String, body: JSONObject, auth: Boolean = true): JSONObject =
         withContext(Dispatchers.IO) {
-            val reqB = Request.Builder()
-                .url("https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false")
-                .header("Content-Type", "application/json")
-                .header("Origin", "https://music.youtube.com")
-                .header("X-Origin", "https://music.youtube.com")
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 15; Pixel 8a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
-                .post(body.toString().toRequestBody("application/json".toMediaType()))
-            if (auth && cookie.isNotBlank()) {
-                reqB.header("Cookie", cookie)
-                sapisidHashHeader()?.let { reqB.header("Authorization", it) }
+            fun buildReq(useAuth: Boolean): Request {
+                val reqB = Request.Builder()
+                    .url("https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false")
+                    .header("Content-Type", "application/json")
+                    .header("Origin", "https://music.youtube.com")
+                    .header("Referer", "https://music.youtube.com/")
+                    .header("X-Origin", "https://music.youtube.com")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 15; Pixel 8a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+                    .post(body.toString().toRequestBody("application/json".toMediaType()))
+                if (useAuth && cookie.isNotBlank()) {
+                    reqB.header("Cookie", cookie)
+                    reqB.header("X-Goog-AuthUser", "0")
+                    sapisidHashHeader()?.let { reqB.header("Authorization", it) }
+                }
+                return reqB.build()
             }
-            http.newCall(reqB.build()).execute().use { resp ->
+            val useAuth = auth && cookie.isNotBlank()
+            http.newCall(buildReq(useAuth)).execute().use { resp ->
+                if ((resp.code == 401 || resp.code == 403) && useAuth) {
+                    resp.close()
+                    http.newCall(buildReq(false)).execute().use { guestResp ->
+                        val gText = guestResp.body?.string().orEmpty()
+                        if (!guestResp.isSuccessful) throw IllegalStateException("YTM HTTP ${guestResp.code}")
+                        return@withContext JSONObject(gText)
+                    }
+                }
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) throw IllegalStateException("YTM HTTP ${resp.code}")
                 JSONObject(text)
