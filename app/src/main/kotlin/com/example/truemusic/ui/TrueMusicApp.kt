@@ -107,6 +107,7 @@ fun TrueMusicApp(vm: TrueMusicViewModel) {
     var playlistTargetTrack by remember { mutableStateOf<Track?>(null) }
     var showEqSheet by remember { mutableStateOf(false) }
     var showAccountMenu by remember { mutableStateOf(false) }
+    var showStatsSheet by remember { mutableStateOf(false) }
     var showYtmLogin by remember { mutableStateOf(false) }
     var settingsPage by remember { mutableStateOf<SettingsPage?>(null) }
     var searchExpanded by remember { mutableStateOf(false) }
@@ -428,6 +429,11 @@ fun TrueMusicApp(vm: TrueMusicViewModel) {
                     vm.syncEqState()
                     showEqSheet = true
                 },
+                onOpenStats = {
+                    showAccountMenu = false
+                    vm.refreshStatsSummary()
+                    showStatsSheet = true
+                },
                 onOpenSettings = {
                     settingsPage = SettingsPage.MAIN
                 },
@@ -467,6 +473,70 @@ fun TrueMusicApp(vm: TrueMusicViewModel) {
         }
 
         // Toast Pill Overlay
+        if (showStatsSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showStatsSheet = false },
+                containerColor = Color(0xFF141418),
+                contentColor = Color.White
+            ) {
+                val stats = ui.statsSummary
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text("Listening Stats", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    if (stats == null || stats.totalPlays == 0) {
+                        Text("Play a few songs first — Sonora learns your taste locally!", color = White70, fontSize = 14.sp)
+                    } else {
+                        val compPct = ((stats.totalCompletes * 100f) / stats.totalPlays).toInt().coerceIn(0, 100)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Surface(shape = RoundedCornerShape(12.dp), color = SurfaceDark, modifier = Modifier.weight(1f)) {
+                                Column(Modifier.padding(14.dp)) {
+                                    Text("${stats.totalPlays}", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                                    Text("Total Plays", color = White70, fontSize = 12.sp)
+                                }
+                            }
+                            Surface(shape = RoundedCornerShape(12.dp), color = SurfaceDark, modifier = Modifier.weight(1f)) {
+                                Column(Modifier.padding(14.dp)) {
+                                    Text("$compPct%", color = Color(0xFF4ADE80), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                                    Text("Completion Rate", color = White70, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        Surface(shape = RoundedCornerShape(12.dp), color = SurfaceDark, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(14.dp)) {
+                                Text("Peak Listening Time", color = White70, fontSize = 12.sp)
+                                Spacer(Modifier.height(2.dp))
+                                Text(stats.peakHourLabel, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        if (stats.topArtists.isNotEmpty()) {
+                            Text("Top Artists", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            stats.topArtists.forEachIndexed { idx, (name, cnt) ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("${idx + 1}. $name", color = Color.White, fontSize = 14.sp)
+                                    Text("$cnt plays", color = White70, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                        if (stats.topTracks.isNotEmpty()) {
+                            Text("Top Tracks", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            stats.topTracks.forEachIndexed { idx, (tr, cnt) ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("${idx + 1}. ${tr.title}", color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("$cnt plays", color = White70, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         AnimatedVisibility(
             visible = ui.toastMsg != null,
             enter = fadeIn() + slideInVertically(initialOffsetY = { -it }),
@@ -1053,6 +1123,62 @@ private fun HomeFeedScreen(
                             modifier = Modifier
                                 .width(132.dp)
                                 .clickable { onPlayTrack(ui.rediscoverTracks, idx) }
+                        ) {
+                            AsyncImage(
+                                model = coverUrl(tr.coverArt),
+                                contentDescription = tr.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(132.dp).clip(RoundedCornerShape(8.dp)).background(SurfaceDark)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(tr.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(tr.artist, color = White70, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+        if (ui.noSkipTracks.isNotEmpty() && ui.query.isBlank() && ui.sourceFilter != "YTM") {
+            item {
+                Spacer(Modifier.height(10.dp))
+                YtmSectionHeader(title = "No-skip bangers", actionLabel = "Play", onAction = { onPlayTrack(ui.noSkipTracks, 0) })
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    itemsIndexed(ui.noSkipTracks, key = { _, t -> "nsk_${t.id}" }) { idx, tr ->
+                        Column(
+                            modifier = Modifier
+                                .width(132.dp)
+                                .clickable { onPlayTrack(ui.noSkipTracks, idx) }
+                        ) {
+                            AsyncImage(
+                                model = coverUrl(tr.coverArt),
+                                contentDescription = tr.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(132.dp).clip(RoundedCornerShape(8.dp)).background(SurfaceDark)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(tr.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(tr.artist, color = White70, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+        if (ui.unheardTracks.isNotEmpty() && ui.query.isBlank() && ui.sourceFilter != "YTM") {
+            item {
+                Spacer(Modifier.height(10.dp))
+                YtmSectionHeader(title = "Unheard gems", actionLabel = "Play", onAction = { onPlayTrack(ui.unheardTracks, 0) })
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    itemsIndexed(ui.unheardTracks, key = { _, t -> "unh_${t.id}" }) { idx, tr ->
+                        Column(
+                            modifier = Modifier
+                                .width(132.dp)
+                                .clickable { onPlayTrack(ui.unheardTracks, idx) }
                         ) {
                             AsyncImage(
                                 model = coverUrl(tr.coverArt),
@@ -1968,12 +2094,19 @@ private fun NowPlayingSheet(
         ) {
             // 1) GPU-Transformed Edge-to-Edge Album Art with Legibility Scrims
             val isVinyl = ui.artworkStyle == "Rotating Vinyl" && drawerAnim.value < 0.15f
+            val isKenBurns = ui.artworkStyle == "Animated Ken Burns" && drawerAnim.value < 0.15f && ui.isPlaying
             val vinylTransition = rememberInfiniteTransition(label = "vinyl")
             val vinylAngle by vinylTransition.animateFloat(
                 initialValue = 0f,
                 targetValue = 360f,
                 animationSpec = infiniteRepeatable(tween(14000, easing = LinearEasing)),
                 label = "vinylSpin"
+            )
+            val kbZoom by vinylTransition.animateFloat(
+                initialValue = 1.0f,
+                targetValue = 1.07f,
+                animationSpec = infiniteRepeatable(tween(6000, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "kbZoom"
             )
             Box(
                 modifier = Modifier
@@ -1983,7 +2116,7 @@ private fun NowPlayingSheet(
                         val p = drawerAnim.value
                         val p1 = (p / 0.50f).coerceIn(0f, 1f)
                         val p2 = ((p - 0.50f) / 0.50f).coerceIn(0f, 1f)
-                        val s = artStartScale + (1f - artStartScale) * p1
+                        val s = (artStartScale + (1f - artStartScale) * p1) * (if (isKenBurns) kbZoom else 1f)
                         scaleX = s
                         scaleY = s
                         transformOrigin = TransformOrigin(0.5f, 0f)
@@ -2596,6 +2729,23 @@ private fun NowPlayingSheet(
                         Text(track.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(track.artist, color = White70, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    val shareCtx = androidx.compose.ui.platform.LocalContext.current
+                    IconButton(
+                        onClick = {
+                            val snippet = ui.lyrics.getOrNull(ui.activeLyricIdx)?.text
+                                ?: ui.plainLyrics.lines().take(3).joinToString("\n")
+                            if (snippet.isNotBlank()) {
+                                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(android.content.Intent.EXTRA_TEXT, "\"$snippet\"\n— ${track.title} by ${track.artist}")
+                                }
+                                shareCtx.startActivity(android.content.Intent.createChooser(intent, "Share lyrics"))
+                            }
+                        },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = "Share lyrics", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
                     IconButton(onClick = onOpenLyricsPicker, modifier = Modifier.size(40.dp)) {
                         Icon(YtmIcons.LyricsSearch, contentDescription = "Select lyrics source", tint = Color.White, modifier = Modifier.size(22.dp))
                     }
@@ -2851,6 +3001,7 @@ private fun YtmAccountScreen(
     onDownloads: () -> Unit,
     onLiked: () -> Unit,
     onOpenEq: () -> Unit,
+    onOpenStats: () -> Unit,
     onOpenSettings: () -> Unit,
     onRefresh: () -> Unit,
     onLogout: () -> Unit
@@ -2958,6 +3109,7 @@ private fun YtmAccountScreen(
         AccountMenuRow(Icons.Rounded.DownloadForOffline, "Downloads", onDownloads)
         AccountMenuRow(Icons.Rounded.Favorite, "Liked Music", onLiked)
         AccountMenuRow(Icons.Rounded.Equalizer, "Equalizer & Bass Boost", onOpenEq)
+        AccountMenuRow(Icons.Rounded.Insights, "Listening Stats", onOpenStats)
         AccountMenuRow(Icons.Rounded.Refresh, "Refresh library", onRefresh)
         HorizontalDivider(color = White8, modifier = Modifier.padding(vertical = 8.dp))
         AccountMenuRow(Icons.Rounded.Settings, "Settings", onOpenSettings)
@@ -3084,9 +3236,10 @@ private fun YtmSettingsScreen(
 
                 SettingsPage.PRO -> {
                     ProSectionLabel("Appearance")
-                    ProChoiceRow(vm, "artwork_style", "Artwork style", listOf("Rounded Square", "Rotating Vinyl", "Full Blur"), "Rounded Square", Icons.Rounded.Album)
+                    ProChoiceRow(vm, "artwork_style", "Artwork style", listOf("Rounded Square", "Animated Ken Burns", "Rotating Vinyl", "Full Blur"), "Rounded Square", Icons.Rounded.Album)
                     ProChoiceRow(vm, "backdrop_intensity", "Backdrop intensity", listOf("Pure OLED", "Subtle", "Balanced", "Vibrant"), "Balanced", Icons.Rounded.Palette)
                     ProChoiceRow(vm, "accent_color", "Accent theme", listOf("YTM Red", "Monochrome White", "Mint", "Amber", "Violet"), "YTM Red", Icons.Rounded.ColorLens)
+                    ProSwitchRow(vm, "miniplayer_dynamic", "Dynamic mini-player tint", true, Icons.Rounded.Contrast)
                     ProSwitchRow(vm, "title_marquee", "Scrolling title marquee", true, Icons.Rounded.TextFields)
                     ProSwitchRow(vm, "lyrics_centered", "Centered lyrics", false, Icons.Rounded.FormatAlignCenter)
                     ProChoiceRow(vm, "lyrics_font_size", "Lyrics font size", listOf("Compact", "Medium", "Large"), "Medium", Icons.Rounded.FormatSize)
@@ -3097,7 +3250,9 @@ private fun YtmSettingsScreen(
                     ProSwitchRow(vm, "smart_art_cache", "Smart on-phone album art cache", true, Icons.Rounded.Cached)
                     ProSwitchRow(vm, "complete_album", "Complete the album discovery", true, Icons.Rounded.LibraryAdd)
 
-                    ProSectionLabel("Audio & DSP")
+                    ProSectionLabel("Integrations & Playback")
+                    ProSwitchRow(vm, "sponsorblock", "SponsorBlock (Skip non-music segments)", true, Icons.Rounded.VerifiedUser)
+                    ProSwitchRow(vm, "remember_pos", "Remember track position (2m+)", true, Icons.Rounded.BookmarkAdded)
                     ProSwitchRow(vm, "fade_pause", "Fade on play / pause", true, Icons.Rounded.GraphicEq)
                     ProSwitchRow(vm, "sleep_fade", "Sleep timer fade-out", true, Icons.Rounded.Bedtime)
                     ProSwitchRow(vm, "mono_audio", "Mono audio", false, Icons.Rounded.Speaker)

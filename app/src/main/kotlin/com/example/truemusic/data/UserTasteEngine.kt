@@ -151,4 +151,57 @@ class UserTasteEngine(private val prefs: SharedPreferences) {
         }.sortedByDescending { map[it.id]?.completes ?: 0 }
             .take(limit)
     }
+
+    fun noSkipBangers(tracks: List<Track>, limit: Int = 15): List<Track> {
+        return tracks.filter {
+            val st = map[it.id] ?: return@filter false
+            st.plays >= 2 && st.skips == 0 && st.completes >= 1
+        }.sortedByDescending { map[it.id]?.completes ?: 0 }.take(limit)
+    }
+
+    fun unheardGems(tracks: List<Track>, limit: Int = 15): List<Track> {
+        return tracks.filter { (map[it.id]?.plays ?: 0) == 0 }.shuffled().take(limit)
+    }
+
+    data class StatsSummary(
+        val totalPlays: Int,
+        val totalCompletes: Int,
+        val totalSkips: Int,
+        val peakHourLabel: String,
+        val topArtists: List<Pair<String, Int>>,
+        val topTracks: List<Pair<Track, Int>>
+    )
+
+    fun getStatsSummary(tracks: List<Track>): StatsSummary {
+        var plays = 0
+        var completes = 0
+        var skips = 0
+        val bucketTotals = mutableMapOf<Int, Int>()
+        map.values.forEach { st ->
+            plays += st.plays
+            completes += st.completes
+            skips += st.skips
+            st.todHits.forEach { (b, c) -> bucketTotals[b] = (bucketTotals[b] ?: 0) + c }
+        }
+        val peakB = bucketTotals.maxByOrNull { it.value }?.key ?: -1
+        val peakLabel = when (peakB) {
+            0 -> "Late Night (12 AM – 6 AM)"
+            1 -> "Morning (6 AM – 12 PM)"
+            2 -> "Afternoon (12 PM – 6 PM)"
+            3 -> "Evening (6 PM – 12 AM)"
+            else -> "Not enough data yet"
+        }
+        val byId = tracks.associateBy { it.id }
+        val topTracks = map.entries
+            .mapNotNull { (id, st) -> byId[id]?.let { it to st.plays } }
+            .sortedByDescending { it.second }
+            .take(5)
+        val artistCounts = mutableMapOf<String, Int>()
+        map.forEach { (id, st) ->
+            val a = byId[id]?.artist?.substringBefore(",")?.trim()
+            if (!a.isNullOrBlank()) artistCounts[a] = (artistCounts[a] ?: 0) + st.plays
+        }
+        val topArtists = artistCounts.entries.sortedByDescending { it.value }.take(5).map { it.key to it.value }
+        return StatsSummary(plays, completes, skips, peakLabel, topArtists, topTracks)
+    }
 }

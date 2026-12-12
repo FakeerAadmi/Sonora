@@ -249,4 +249,27 @@ class YouTubeMusicClient(
             else -> 0
         }
     }
+
+    suspend fun fetchSponsorBlockSegments(trackId: String): List<Pair<Long, Long>> = withContext(Dispatchers.IO) {
+        val vid = trackId.removePrefix("ytm:").trim()
+        if (vid.isBlank() || trackId == vid) return@withContext emptyList()
+        runCatching {
+            val url = "https://sponsor.ajay.app/api/skipSegments?videoID=$vid&categories=[%22music_offtopic%22,%22sponsor%22,%22intro%22,%22outro%22]"
+            val req = Request.Builder().url(url).build()
+            http.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) return@use emptyList()
+                val arr = JSONArray(r.body?.string().orEmpty())
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val seg = arr.getJSONObject(i).optJSONArray("segment") ?: continue
+                        if (seg.length() >= 2) {
+                            val startMs = (seg.getDouble(0) * 1000.0).toLong()
+                            val endMs = (seg.getDouble(1) * 1000.0).toLong()
+                            if (endMs > startMs + 500L) add(startMs to endMs)
+                        }
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
 }

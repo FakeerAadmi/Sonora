@@ -136,6 +136,12 @@ data class TrueMusicUiState(
     val onRepeatTracks: List<Track> = emptyList(),
     val rediscoverTracks: List<Track> = emptyList(),
     val smartMixTracks: List<Track> = emptyList(),
+    val noSkipTracks: List<Track> = emptyList(),
+    val unheardTracks: List<Track> = emptyList(),
+    val sponsorBlockEnabled: Boolean = true,
+    val rememberTrackPos: Boolean = true,
+    val miniplayerDynamic: Boolean = true,
+    val statsSummary: UserTasteEngine.StatsSummary? = null,
     val missingAlbumTracks: List<Track> = emptyList(),
     val currentOpenAlbum: Album? = null,
     val addingTrackIds: Set<String> = emptySet(),
@@ -182,6 +188,8 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
     private var prevTrackForStats: Track? = null
     private var prevTrackStartMs: Long = 0L
     private var lastAutoplayTrackId: String? = null
+    private var activeSponsorSegments: List<Pair<Long, Long>> = emptyList()
+    private var lastSkippedSegEndMs: Long = -1L
 
     private val savedStart = runCatching { NavTab.valueOf(prefs.getString("start_page", "HOME") ?: "HOME") }.getOrDefault(NavTab.HOME)
     private val savedCrossfade = prefs.getInt("crossfade_sec", 0)
@@ -233,6 +241,9 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
             fetchMissingArt = prefs.getBoolean("ytm_fetch_missing_art", true),
             completeAlbumEnabled = prefs.getBoolean("ytm_complete_album", true),
             smartArtCache = prefs.getBoolean("ytm_smart_art_cache", true),
+            sponsorBlockEnabled = prefs.getBoolean("ytm_sponsorblock", true),
+            rememberTrackPos = prefs.getBoolean("ytm_remember_pos", true),
+            miniplayerDynamic = prefs.getBoolean("ytm_miniplayer_dynamic", true),
             stagedArtCount = artStagingDir.listFiles()?.size ?: 0,
             offlineBytesUsed = computeOfflineBytes()
         )
@@ -332,6 +343,24 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
                     val b = _ui.value.loopBMs
                     if (a != null && b != null && b > a + 500 && pos >= b) {
                         ctrl.seekTo(a)
+                    }
+
+                    // SponsorBlock non-music segment auto-skip
+                    if (_ui.value.sponsorBlockEnabled && activeSponsorSegments.isNotEmpty()) {
+                        for ((segStart, segEnd) in activeSponsorSegments) {
+                            if (pos in segStart until (segEnd - 400L) && lastSkippedSegEndMs != segEnd) {
+                                lastSkippedSegEndMs = segEnd
+                                ctrl.seekTo(segEnd)
+                                showToast("SponsorBlock skipped non-music segment")
+                                break
+                            }
+                        }
+                    }
+
+                    // Remember track position for tracks >= 2 minutes
+                    val curTrack = _ui.value.currentTrack
+                    if (_ui.value.rememberTrackPos && curTrack != null && curTrack.durationSec >= 120 && pos > 5000L) {
+                        prefs.edit().putLong("last_pos_${curTrack.id}", pos).apply()
                     }
 
                     // Smooth Crossfade volume envelope
@@ -507,6 +536,9 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
                 fetchMissingArt = prefs.getBoolean("ytm_fetch_missing_art", true),
                 completeAlbumEnabled = prefs.getBoolean("ytm_complete_album", true),
                 smartArtCache = prefs.getBoolean("ytm_smart_art_cache", true),
+                sponsorBlockEnabled = prefs.getBoolean("ytm_sponsorblock", true),
+                rememberTrackPos = prefs.getBoolean("ytm_remember_pos", true),
+                miniplayerDynamic = prefs.getBoolean("ytm_miniplayer_dynamic", true),
                 settingsRev = it.settingsRev + 1
             )
         }
@@ -603,13 +635,17 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
 
         _ui.update { it.copy(queue = q, currentIndex = idx, shuffleEnabled = shuffle, loopAMs = null, loopBMs = null) }
         val target = q[idx]
+        val effectiveStartMs = if (startAtMs == 0L && _ui.value.rememberTrackPos && target.durationSec >= 120) {
+            val saved = prefs.getLong("last_pos_${target.id}", 0L)
+            if (saved > 5000L && saved < (target.durationSec * 1000L - 10_000L)) saved else 0L
+        } else startAtMs
         if (q.any { it.id.startsWith("ytm:") && ytmStreamCache[it.id] == null }) {
             viewModelScope.launch {
                 if (target.id.startsWith("ytm:") && ytmStreamCache[target.id] == null) {
                     val resolved = ytmClient.resolveStreamUrl(target.id)
                     if (resolved != null) ytmStreamCache[target.id] = resolved
                 }
-                ctrl.setMediaItems(q.map { buildMediaItem(it) }, idx, startAtMs)
+                ctrl.setMediaItems(q.map { buildMediaItem(it) }, idx, effectiveStartMs)
                 ctrl.prepare()
                 ctrl.play()
                 onTrackChanged(target)
@@ -625,7 +661,7 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         } else {
-            ctrl.setMediaItems(q.map { buildMediaItem(it) }, idx, startAtMs)
+            ctrl.setMediaItems(q.map { buildMediaItem(it) }, idx, effectiveStartMs)
             ctrl.prepare()
             ctrl.play()
             onTrackChanged(target)
@@ -699,6 +735,16 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
         prevTrackForStats = track
         prevTrackStartMs = System.currentTimeMillis()
         tasteEngine.recordPlay(track.id)
+        activeSponsorSegments = emptyList()
+        lastSkippedSegEndMs = -1L
+        if (_ui.value.sponsorBlockEnabled && track.id.startsWith("ytm:")) {
+            viewModelScope.launch {
+                val segs = ytmClient.fetchSponsorBlockSegments(track.id)
+                if (_ui.value.currentTrack?.id == track.id) {
+                    activeSponsorSegments = segs
+                }
+            }
+        }
         _ui.update { it.copy(trackInsights = null) }
         pushSync()
         extractDynamicColor(track)
@@ -1055,9 +1101,16 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 onRepeatTracks = tasteEngine.onRepeat(pool, 12),
                 rediscoverTracks = tasteEngine.rediscover(pool, 12),
-                smartMixTracks = tasteEngine.smartMix(pool, 20)
+                smartMixTracks = tasteEngine.smartMix(pool, 20),
+                noSkipTracks = tasteEngine.noSkipBangers(pool, 15),
+                unheardTracks = tasteEngine.unheardGems(pool, 15)
             )
         }
+    }
+
+    fun refreshStatsSummary() {
+        val pool = (_ui.value.songs + _ui.value.ytmLiked).distinctBy { it.id }
+        _ui.update { it.copy(statsSummary = tasteEngine.getStatsSummary(pool)) }
     }
 
     fun loadTrackInsights(track: Track) {
