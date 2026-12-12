@@ -281,8 +281,8 @@ fun TrueMusicApp(vm: TrueMusicViewModel) {
                         track = cur,
                         isPlaying = ui.isPlaying,
                         progressFlow = vm.progress,
-                        dynamicColor = if (ui.dynamicThemeEnabled) ui.dynamicColor else SurfaceDark,
-                        coverUrl = vm.client.coverUrl(cur.coverArt, 180),
+                        dynamicColor = if (ui.dynamicThemeEnabled && ui.miniplayerDynamic) ui.dynamicColor else SurfaceDark,
+                        coverUrl = vm.resolveCoverUrl(cur.coverArt, 180),
                         onTap = { vm.setSheetOpen(true) },
                         onTogglePlay = { vm.togglePlayPause() },
                         onNext = { vm.next() },
@@ -1981,6 +1981,14 @@ private fun NowPlayingSheet(
     onGoToArtist: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    fun triggerHaptic() {
+        when (ui.hapticsMode) {
+            "Crisp" -> haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            "Subtle" -> haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+    val artSwipeX = remember { Animatable(0f) }
     val dynPrimary = if (ui.dynamicThemeEnabled) ui.dynamicColor else SurfaceDark
     val dynSec = if (ui.dynamicThemeEnabled) ui.dynamicSecondaryColor else OledBlack
     val intensityFactor = when (ui.backdropIntensity) {
@@ -2122,6 +2130,7 @@ private fun NowPlayingSheet(
                         scaleY = s
                         transformOrigin = TransformOrigin(0.5f, 0f)
                         translationY = artStartTopPx * (1f - p1) - (48.dp.toPx() * p2)
+                        translationX = artSwipeX.value * 0.45f
                         alpha = (1f - p2 * 1.25f).coerceIn(0f, 1f)
                         if (isVinyl && ui.isPlaying) rotationZ = vinylAngle
                     }
@@ -2130,8 +2139,32 @@ private fun NowPlayingSheet(
                     .pointerInput(ui.doubleTapSeekSec) {
                         detectTapGestures(
                             onDoubleTap = { offset ->
+                                triggerHaptic()
                                 if (offset.x < size.width / 2f) onDoubleTapSeek(-ui.doubleTapSeekSec)
                                 else onDoubleTapSeek(ui.doubleTapSeekSec)
+                            }
+                        )
+                    }
+                    .pointerInput(track.id) {
+                        detectHorizontalDragGestures(
+                            onHorizontalDrag = { _, dragAmount ->
+                                scope.launch { artSwipeX.snapTo((artSwipeX.value + dragAmount).coerceIn(-220f, 220f)) }
+                            },
+                            onDragEnd = {
+                                val dx = artSwipeX.value
+                                scope.launch {
+                                    if (dx < -95f) {
+                                        triggerHaptic()
+                                        onNext()
+                                    } else if (dx > 95f) {
+                                        triggerHaptic()
+                                        onPrev()
+                                    }
+                                    artSwipeX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium))
+                                }
+                            },
+                            onDragCancel = {
+                                scope.launch { artSwipeX.animateTo(0f, spring()) }
                             }
                         )
                     }

@@ -303,6 +303,11 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
         future.addListener({
             val ctrl = future.get()
             controller = ctrl
+            val savedRep = prefs.getBoolean("ytm_repeat_enabled", false)
+            val savedShuf = prefs.getBoolean("ytm_shuffle_enabled", false)
+            ctrl.repeatMode = if (savedRep) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            ctrl.shuffleModeEnabled = savedShuf
+            _ui.update { it.copy(repeatEnabled = savedRep, shuffleEnabled = savedShuf) }
             ctrl.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     _ui.update { it.copy(isPlaying = isPlaying) }
@@ -880,11 +885,13 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun toggleRepeat() {
         val next = !_ui.value.repeatEnabled
+        prefs.edit().putBoolean("ytm_repeat_enabled", next).apply()
         controller?.repeatMode = if (next) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         _ui.update { it.copy(repeatEnabled = next) }
     }
     fun toggleShuffle() {
         val next = !_ui.value.shuffleEnabled
+        prefs.edit().putBoolean("ytm_shuffle_enabled", next).apply()
         controller?.shuffleModeEnabled = next
         _ui.update { it.copy(shuffleEnabled = next) }
     }
