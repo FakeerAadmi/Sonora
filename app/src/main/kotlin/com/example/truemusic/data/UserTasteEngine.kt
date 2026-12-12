@@ -176,19 +176,19 @@ class UserTasteEngine(private val prefs: SharedPreferences) {
         var plays = 0
         var completes = 0
         var skips = 0
-        val bucketTotals = mutableMapOf<Int, Int>()
+        val bucketTotals = mutableMapOf<String, Int>()
         map.values.forEach { st ->
             plays += st.plays
             completes += st.completes
             skips += st.skips
             st.todHits.forEach { (b, c) -> bucketTotals[b] = (bucketTotals[b] ?: 0) + c }
         }
-        val peakB = bucketTotals.maxByOrNull { it.value }?.key ?: -1
+        val peakB = bucketTotals.maxByOrNull { it.value }?.key ?: ""
         val peakLabel = when (peakB) {
-            0 -> "Late Night (12 AM – 6 AM)"
-            1 -> "Morning (6 AM – 12 PM)"
-            2 -> "Afternoon (12 PM – 6 PM)"
-            3 -> "Evening (6 PM – 12 AM)"
+            "0" -> "Late Night (12 AM – 6 AM)"
+            "1" -> "Morning (6 AM – 12 PM)"
+            "2" -> "Afternoon (12 PM – 6 PM)"
+            "3" -> "Evening (6 PM – 12 AM)"
             else -> "Not enough data yet"
         }
         val byId = tracks.associateBy { it.id }

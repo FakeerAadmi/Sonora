@@ -100,6 +100,7 @@ private enum class SettingsPage {
     MAIN, PRO, GENERAL, PLAYBACK, DATA_SAVING, DOWNLOADS, NOTIFICATIONS, PRIVACY, RECOMMENDATIONS, ABOUT
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrueMusicApp(vm: TrueMusicViewModel) {
     val ui by vm.ui.collectAsState()
