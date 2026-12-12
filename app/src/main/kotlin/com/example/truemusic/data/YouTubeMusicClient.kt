@@ -77,6 +77,69 @@ class YouTubeMusicClient(
             }
         }
 
+    data class YtmShelf(
+        val title: String,
+        val tracks: List<Track>
+    )
+
+    suspend fun fetchHomeShelves(): List<YtmShelf> {
+        val shelves = mutableListOf<YtmShelf>()
+        for (browseId in listOf("FEmusic_home", "FEmusic_explore")) {
+            runCatching {
+                val payload = JSONObject()
+                    .put("context", webContext())
+                    .put("browseId", browseId)
+                val root = postInnerTube("browse", payload, auth = isConnected)
+                extractShelvesFromTree(root, shelves)
+            }
+        }
+        return shelves.filter { it.tracks.isNotEmpty() }.distinctBy { it.title }
+    }
+
+    private fun extractShelvesFromTree(node: Any?, out: MutableList<YtmShelf>) {
+        when (node) {
+            is JSONObject -> {
+                val carousel = node.optJSONObject("musicCarouselShelfRenderer")
+                if (carousel != null) {
+                    val header = carousel.optJSONObject("header")
+                        ?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
+                        ?.optJSONObject("title")
+                        ?.optJSONArray("runs")
+                        ?.optJSONObject(0)
+                        ?.optString("text")
+                        .orEmpty()
+                    val tracks = extractTracksFromTree(carousel.optJSONArray("contents")).distinctBy { it.id }
+                    if (header.isNotBlank() && tracks.isNotEmpty()) {
+                        out.add(YtmShelf(header, tracks))
+                    }
+                    return
+                }
+                val shelf = node.optJSONObject("musicShelfRenderer")
+                if (shelf != null) {
+                    val header = shelf.optJSONObject("title")
+                        ?.optJSONArray("runs")
+                        ?.optJSONObject(0)
+                        ?.optString("text")
+                        .orEmpty()
+                    val tracks = extractTracksFromTree(shelf.optJSONArray("contents")).distinctBy { it.id }
+                    if (header.isNotBlank() && tracks.isNotEmpty()) {
+                        out.add(YtmShelf(header, tracks))
+                    }
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    extractShelvesFromTree(node.opt(keys.next()), out)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    extractShelvesFromTree(node.opt(i), out)
+                }
+            }
+        }
+    }
+
     suspend fun searchSongs(query: String): List<Track> {
         if (query.isBlank()) return emptyList()
         val payload = JSONObject()
@@ -160,10 +223,13 @@ class YouTubeMusicClient(
                 node.optJSONObject("musicResponsiveListItemRenderer")?.let { item ->
                     parseResponsiveItem(item)?.let { out.add(it) }
                 }
+                node.optJSONObject("musicTwoRowItemRenderer")?.let { item ->
+                    parseTwoRowItem(item)?.let { out.add(it) }
+                }
                 val keys = node.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
-                    if (k != "musicResponsiveListItemRenderer") {
+                    if (k != "musicResponsiveListItemRenderer" && k != "musicTwoRowItemRenderer") {
                         out.addAll(extractTracksFromTree(node.opt(k)))
                     }
                 }
@@ -226,6 +292,50 @@ class YouTubeMusicClient(
             album = album,
             coverArt = rawThumb,
             durationSec = durationSec,
+            starred = false
+        )
+    }
+
+    private fun parseTwoRowItem(item: JSONObject): Track? {
+        val videoId = item.optJSONObject("navigationEndpoint")
+            ?.optJSONObject("watchEndpoint")
+            ?.optString("videoId")
+            ?.takeIf { it.isNotBlank() }
+            ?: item.optJSONObject("thumbnailOverlay")
+                ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+                ?.optJSONObject("content")
+                ?.optJSONObject("musicPlayButtonRenderer")
+                ?.optJSONObject("playNavigationEndpoint")
+                ?.optJSONObject("watchEndpoint")
+                ?.optString("videoId")
+                ?.takeIf { it.isNotBlank() }
+            ?: return null
+
+        val title = item.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text")?.trim()
+            ?.takeIf { it.isNotBlank() } ?: return null
+        val subRuns = item.optJSONObject("subtitle")?.optJSONArray("runs")
+        val subTexts = buildList {
+            if (subRuns != null) {
+                for (i in 0 until subRuns.length()) {
+                    val t = subRuns.optJSONObject(i)?.optString("text")?.trim().orEmpty()
+                    if (t.isNotBlank() && t != "•" && !t.equals("Song", true) && !t.equals("Video", true)) add(t)
+                }
+            }
+        }
+        val artist = subTexts.firstOrNull() ?: "YouTube Music"
+        val thumbs = item.optJSONObject("thumbnailRenderer")
+            ?.optJSONObject("musicThumbnailRenderer")
+            ?.optJSONObject("thumbnail")
+            ?.optJSONArray("thumbnails")
+        val rawThumb = thumbs?.optJSONObject((thumbs.length() - 1).coerceAtLeast(0))?.optString("url")
+            ?.takeIf { it.isNotBlank() }
+        return Track(
+            id = "ytm:$videoId",
+            title = title,
+            artist = artist,
+            album = "YouTube Music",
+            coverArt = rawThumb,
+            durationSec = 0,
             starred = false
         )
     }

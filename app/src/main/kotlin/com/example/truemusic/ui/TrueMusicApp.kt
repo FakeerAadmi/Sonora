@@ -919,11 +919,9 @@ private fun HomeFeedScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (ui.ytmConnected) {
-                    YtmMoodChip("All", selected = ui.sourceFilter == "ALL") { onSetSource("ALL") }
-                    YtmMoodChip("Local (Pi)", selected = ui.sourceFilter == "LOCAL") { onSetSource("LOCAL") }
-                    YtmMoodChip("YouTube Music", selected = ui.sourceFilter == "YTM") { onSetSource("YTM") }
-                }
+                YtmMoodChip("All", selected = ui.sourceFilter == "ALL") { onSetSource("ALL") }
+                YtmMoodChip("Local (Pi)", selected = ui.sourceFilter == "LOCAL") { onSetSource("LOCAL") }
+                YtmMoodChip("YouTube Music", selected = ui.sourceFilter == "YTM") { onSetSource("YTM") }
                 YtmMoodChip("Shuffle all") { onShuffleAll() }
                 YtmMoodChip("Favorites") { onGoTab(NavTab.LIKED) }
                 YtmMoodChip("Offline (${ui.downloadedIds.size})") { onGoTab(NavTab.DOWNLOADS) }
@@ -1070,6 +1068,48 @@ private fun HomeFeedScreen(
         }
         if (ui.recFreq && ui.frequentAlbums.isNotEmpty() && ui.query.isBlank() && ui.sourceFilter != "YTM") {
             item { AlbumCarousel("Most played", ui.frequentAlbums, coverUrl, onOpenAlbum) }
+        }
+        if (ui.sourceFilter == "YTM" && ui.query.isBlank()) {
+            if (ui.isLoadingYtmHome && ui.ytmShelves.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        M3ExpressiveLoader(modifier = Modifier.size(48.dp))
+                        Text("Loading YouTube Music...", color = White70, fontSize = 14.sp)
+                    }
+                }
+            }
+            ui.ytmShelves.forEach { shelf ->
+                item(key = "ytm_shelf_${shelf.title}") {
+                    Spacer(Modifier.height(10.dp))
+                    YtmSectionHeader(title = shelf.title, actionLabel = "Play", onAction = { onPlayTrack(shelf.tracks, 0) })
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        itemsIndexed(shelf.tracks, key = { idx, t -> "ys_${shelf.title}_${idx}_${t.id}" }) { idx, tr ->
+                            Column(
+                                modifier = Modifier
+                                    .width(136.dp)
+                                    .clickable { onPlayTrack(shelf.tracks, idx) }
+                            ) {
+                                AsyncImage(
+                                    model = tr.coverArt,
+                                    contentDescription = tr.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(136.dp).clip(RoundedCornerShape(8.dp)).background(SurfaceDark)
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(tr.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(tr.artist, color = White70, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
         }
         if (ui.recNewest && ui.newestAlbums.isNotEmpty() && ui.query.isBlank() && ui.sourceFilter != "YTM") {
             item { AlbumCarousel("Recently added", ui.newestAlbums, coverUrl, onOpenAlbum) }

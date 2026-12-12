@@ -98,6 +98,8 @@ data class TrueMusicUiState(
     val ytmLiked: List<Track> = emptyList(),
     val ytmSearchResults: List<Track> = emptyList(),
     val isSearchingYtm: Boolean = false,
+    val ytmShelves: List<YouTubeMusicClient.YtmShelf> = emptyList(),
+    val isLoadingYtmHome: Boolean = false,
     val sourceFilter: String = "ALL",
     val dynamicThemeEnabled: Boolean = true,
     val showOfflineBadge: Boolean = true,
@@ -501,15 +503,12 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
                 val playlistsDef = async { runCatching { client.fetchPlaylists() }.getOrDefault(emptyList()) }
                 val favsDef = async { runCatching { client.fetchFavorites() }.getOrDefault(emptyList()) }
 
-                // Non-blocking YTM liked fetch so slow YTM never stalls Home load
-                if (ytmClient.isConnected) {
-                    launch {
-                        val ytmFavs = runCatching { ytmClient.fetchLikedSongs() }.getOrDefault(emptyList())
-                        if (ytmFavs.isNotEmpty()) {
-                            _ui.update { it.copy(ytmLiked = ytmFavs) }
-                            refreshTasteShelves()
-                        }
-                    }
+                // Non-blocking YTM liked + home shelves fetch so slow YTM never stalls Home load
+                launch {
+                    val shelves = runCatching { ytmClient.fetchHomeShelves() }.getOrDefault(emptyList())
+                    val ytmFavs = if (ytmClient.isConnected) runCatching { ytmClient.fetchLikedSongs() }.getOrDefault(emptyList()) else emptyList()
+                    _ui.update { it.copy(ytmShelves = shelves, ytmLiked = ytmFavs) }
+                    if (ytmFavs.isNotEmpty()) refreshTasteShelves()
                 }
 
                 val songs = songsDef.await()
@@ -659,6 +658,17 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setSourceFilter(src: String) {
         _ui.update { it.copy(sourceFilter = src) }
+        if (src == "YTM" && _ui.value.ytmShelves.isEmpty() && !_ui.value.isLoadingYtmHome) {
+            loadYtmHome()
+        }
+    }
+
+    fun loadYtmHome() {
+        viewModelScope.launch {
+            _ui.update { it.copy(isLoadingYtmHome = true) }
+            val shelves = runCatching { ytmClient.fetchHomeShelves() }.getOrDefault(emptyList())
+            _ui.update { it.copy(ytmShelves = shelves, isLoadingYtmHome = false) }
+        }
     }
 
     fun searchYouTubeMusic(query: String) {
@@ -1116,7 +1126,7 @@ class TrueMusicViewModel(app: Application) : AndroidViewModel(app) {
     fun setSortMode(m: SortMode) = _ui.update { it.copy(sortMode = m) }
     fun setQuery(q: String) {
         _ui.update { it.copy(query = q, subTitle = null, subTracks = null) }
-        if (ytmClient.isConnected || _ui.value.sourceFilter == "YTM") {
+        if (_ui.value.sourceFilter != "LOCAL") {
             searchYouTubeMusic(q)
         }
     }
